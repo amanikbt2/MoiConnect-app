@@ -44,12 +44,14 @@ export default function LandlordPortalScreen() {
   const router = useAppNavigation();
   const { user } = useAuth();
   const { isDark, colors } = useTheme();
+  const isAdmin = user?.email?.trim().toLowerCase() === 'dev@gmail.com' && user.roles?.includes('admin');
 
   // Verification Credentials State
   const [landlordMID, setLandlordMID] = useState('');
   const [landlordSerial, setLandlordSerial] = useState('');
   const [securityKey, setSecurityKey] = useState('');
-  const [isVerified, setIsVerified] = useState(Boolean(user?.roles?.includes('admin') || user?.roles?.includes('landlord')));
+  const [hasCompletedLocalVerification, setHasCompletedLocalVerification] = useState(false);
+  const isVerified = isAdmin || hasCompletedLocalVerification;
   const [verifying, setVerifying] = useState(false);
 
   // Portal Main Section Tab State ('listings' | 'notify' | 'materials' | 'temp')
@@ -472,6 +474,11 @@ export default function LandlordPortalScreen() {
   };
 
   const handleAuthenticate = () => {
+    if (!isAdmin) {
+      showIceMessage('Access Restricted', 'Only the MConnect administrator can access this portal.');
+      return;
+    }
+
     if (!landlordMID.trim() || !landlordSerial.trim() || !securityKey.trim()) {
       showIceMessage('Missing Verification Keys', 'Please enter your MID, Serial Number, and Security Key to authenticate.');
       return;
@@ -480,7 +487,7 @@ export default function LandlordPortalScreen() {
     setVerifying(true);
     setTimeout(() => {
       setVerifying(false);
-      setIsVerified(true);
+      setHasCompletedLocalVerification(true);
       showIceMessage(
         'Authentication Successful! 🟢',
         `Welcome to the Admin Portal! You can manage listings and broadcast Popups.`
@@ -670,6 +677,29 @@ export default function LandlordPortalScreen() {
     if (field === 'sub') setPopSubtitle((prev) => `${prev} ${variableStr}`.trim());
     if (field === 'body') setPopBody((prev) => `${prev} ${variableStr}`.trim());
   };
+
+  if (!isAdmin) {
+    return (
+      <SafeAreaView style={[styles.safeContainer, isDark && { backgroundColor: colors.background }]}>
+        <View style={styles.headerBar}>
+          <TouchableOpacity style={styles.backBtn} onPress={() => router.back()} activeOpacity={0.7}>
+            <ArrowLeftIcon color="#ffffff" size={20} />
+          </TouchableOpacity>
+          <View style={{ alignItems: 'center' }}>
+            <Text style={styles.headerTitle}><Text style={{ color: '#ffffff' }}>Landlord </Text><Text style={{ color: '#a7f3d0' }}>Portal</Text></Text>
+            <Text style={styles.headerSub}>🔒 Administrator access only</Text>
+          </View>
+          <View style={{ width: 36 }} />
+        </View>
+        <View style={[styles.content, { flex: 1, justifyContent: 'center' }]}>
+          <View style={[styles.formCard, isDark && { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Text style={[styles.formTitle, isDark && { color: colors.text }]}>Access restricted</Text>
+            <Text style={[styles.formSubtitle, isDark && { color: colors.mutedText }]}>This portal is currently available only to the administrator account.</Text>
+          </View>
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView style={[styles.safeContainer, isDark && { backgroundColor: colors.background }]}>

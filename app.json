@@ -92,7 +92,7 @@
       "@livekit/react-native-expo-plugin"
     ],
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./public/favicon.png"
     },
     "scheme": "moiconnect",
     "owner": "sliver2",
