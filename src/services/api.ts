@@ -147,10 +147,10 @@ export async function apiRequest<T = any>(
 
       const json = await response.json();
       if (!response.ok) {
-        if (response.status >= 500) {
-          return { success: false, error: NETWORK_ERROR_MESSAGE };
-        }
-        return { success: false, error: json.error || 'Request failed' };
+        return {
+          success: false,
+          error: json.error || (response.status >= 500 ? `Server error (HTTP ${response.status})` : 'Request failed')
+        };
       }
       return json;
     } catch (error: any) {

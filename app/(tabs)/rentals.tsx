@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import { useAppNavigation } from '../../src/utils/navigation';
 import { useAuth } from '../../src/context/AuthContext';
+import { useUniversity } from '../../src/context/UniversityContext';
 import { apiRequest } from '../../src/services/api';
 import { getShowDemoMaterialsSetting } from '../../src/services/appSettingsService';
 import { cacheRentals, getCachedRentals } from '../../src/services/offlineStorage';
@@ -200,6 +201,7 @@ export default function RentalsScreen() {
   const [submitting, setSubmitting] = useState(false);
 
   const { user } = useAuth();
+  const { selectedUniversity } = useUniversity();
   const router = useAppNavigation();
 
   const isLandlord = user?.roles.includes('landlord') && user?.landlordStatus === 'approved';
@@ -344,7 +346,9 @@ export default function RentalsScreen() {
               <View style={[styles.topHeaderRow, isDark && { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]}>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.topHeaderTitle, isDark && { color: colors.text }]}>Available Houses</Text>
-                <Text style={[styles.topHeaderSub, isDark && { color: colors.mutedText }]}>Verified student rentals around Moi Campus</Text>
+                <Text style={[styles.topHeaderSub, isDark && { color: colors.mutedText }]}>
+                  Verified student rentals around {selectedUniversity?.name || user?.university || 'your university'}
+                </Text>
               </View>
               <TouchableOpacity
                 style={[styles.landlordIconButton, isDark && { backgroundColor: '#153a2a', borderColor: '#28623f' }]}
