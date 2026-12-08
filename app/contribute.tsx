@@ -14,6 +14,7 @@ import {
   Platform
 } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
+import { File as ExpoFile } from 'expo-file-system';
 import { useAppNavigation } from '../src/utils/navigation';
 import { useAuth } from '../src/context/AuthContext';
 import { useTheme } from '../src/context/ThemeContext';
@@ -82,7 +83,7 @@ export default function ContributeScreen({ agentMode = false }: { agentMode?: bo
   const handlePickDocument = async () => {
     try {
       const result = await DocumentPicker.getDocumentAsync({
-        type: ['application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'image/*'],
+        type: '*/*',
         copyToCacheDirectory: true,
         multiple: true,
       });
@@ -145,7 +146,7 @@ export default function ContributeScreen({ agentMode = false }: { agentMode?: bo
         formData.append('file', await res.blob(), item.name);
       }
     } else {
-      formData.append('file', { uri: item.uri, name: item.name, type: item.mimeType || 'application/octet-stream' } as any);
+      formData.append('file', new ExpoFile(item.uri), item.name);
     }
     const uploadRes = await apiRequest<any>('/papers/upload', { method: 'POST', body: formData });
     if (!uploadRes?.success || !uploadRes.data?.fileUrl) {
@@ -163,7 +164,7 @@ export default function ContributeScreen({ agentMode = false }: { agentMode?: bo
     }
 
     if (pickedFiles.length === 0) {
-      validationErrors.push('Select at least one PDF, DOC, DOCX, or image file.');
+      validationErrors.push('Select at least one file.');
     }
 
     if (title.trim().length < 3) validationErrors.push('Enter a title with at least 3 characters.');
@@ -172,12 +173,7 @@ export default function ContributeScreen({ agentMode = false }: { agentMode?: bo
     if (!schoolInput.trim() || schoolInput.trim().length < 2) validationErrors.push('Select or enter the school / faculty.');
     if (examYear.trim() && !/^\d{4}$/.test(examYear.trim())) validationErrors.push('Enter a valid four-digit resource year.');
 
-    const allowedExtensions = ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png', 'webp', 'gif'];
     pickedFiles.forEach((file) => {
-      const extension = file.name.toLowerCase().split('.').pop() || '';
-      if (!allowedExtensions.includes(extension)) {
-        validationErrors.push(`${file.name}: unsupported file type.`);
-      }
       if (file.size && file.size > 50 * 1024 * 1024) {
         validationErrors.push(`${file.name}: file is larger than the 50 MB limit.`);
       }
@@ -198,7 +194,7 @@ export default function ContributeScreen({ agentMode = false }: { agentMode?: bo
       const uploadedAttachments: Array<{
         fileUrl: string;
         tempFilename?: string;
-        fileType: 'pdf' | 'doc' | 'image' | 'text';
+        fileType: string;
         fileSize: number;
         originalName: string;
       }> = [];
@@ -208,9 +204,7 @@ export default function ContributeScreen({ agentMode = false }: { agentMode?: bo
         let uploadedFileUrl = item.uri;
         let uploadedFileSize = item.size || 1258291;
         const ext = item.name.toLowerCase().split('.').pop() || '';
-        let uploadedFileType: 'pdf' | 'doc' | 'image' | 'text' = ext === 'pdf'
-          ? 'pdf'
-          : (['docx', 'doc'].includes(ext) ? 'doc' : (['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(ext) ? 'image' : 'pdf'));
+        let uploadedFileType: string = item.mimeType?.startsWith('image/') ? 'image' : (ext || 'file');
 
         try {
           const uploadRes = await uploadPickedFile(item);

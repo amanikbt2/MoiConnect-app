@@ -154,7 +154,12 @@ export async function apiRequest<T = any>(
       }
       return json;
     } catch (error: any) {
-      return { success: false, error: NETWORK_ERROR_MESSAGE };
+      const detail = error instanceof Error ? error.message : '';
+      console.warn(`[apiRequest] ${method} ${endpoint} failed:`, error);
+      return {
+        success: false,
+        error: detail ? `Request failed (${method} ${endpoint}): ${detail}` : NETWORK_ERROR_MESSAGE
+      };
     }
   })();
 
