@@ -93,8 +93,8 @@ android {
         applicationId 'com.amanikbt1.moiconnect'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 54
-        versionName "3.0.0"
+        versionCode 67
+        versionName "3.0.1"
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
     }
@@ -229,8 +229,5 @@ def printReleaseDiagnostics = tasks.register("printReleaseDiagnostics") {
     }
 }
 
-tasks.matching { it.name == "minifyReleaseWithR8" }.configureEach {
-    finalizedBy(printReleaseDiagnostics)
-}
 
 apply plugin: 'com.google.gms.google-services'
