@@ -52,6 +52,11 @@ import {
 import { LinkifiedText } from '../../src/components/LinkifiedText';
 import { PDFViewerModal, PDFDocumentItem } from '../../src/components/PDFViewerModal';
 import { getSmartReplySnippet, getReplyAttachmentThumbnail } from '../../src/utils/chatReplyUtils';
+import {
+  formatPreciseMessageTimestamp,
+  mergeMessagesByIdentity,
+  sortMessagesChronologically
+} from '../../src/utils/messageOrdering';
 
 export interface FileAttachment {
   name: string;
@@ -217,7 +222,10 @@ export default function ChatRoomScreen({ route }: any) {
   const { isDark, colors } = useTheme();
   const conversationId = route?.params?.id;
   const [messages, setMessages] = useState<any[]>([]);
-  const displayMessages = React.useMemo(() => [...messages].reverse(), [messages]);
+  const displayMessages = React.useMemo(
+    () => sortMessagesChronologically(messages).reverse(),
+    [messages]
+  );
   const [text, setText] = useState('');
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
@@ -295,7 +303,7 @@ export default function ChatRoomScreen({ route }: any) {
   const loadMessageHistory = async () => {
     const cached = await getCachedMessages(conversationId);
     if (cached && cached.length > 0) {
-      setMessages(cached);
+      setMessages((current) => mergeMessagesByIdentity(current, cached));
       setLoading(false);
     } else {
       setLoading(true);
@@ -303,9 +311,12 @@ export default function ChatRoomScreen({ route }: any) {
 
     const res: any = await apiRequest<any>(`/conversations/${conversationId}/messages`);
     setLoading(false);
-    if (res.success && Array.isArray(res.data)) {
-      setMessages(res.data as any[]);
-      cacheMessages(conversationId, res.data);
+    if (res?.success && Array.isArray(res.data)) {
+      setMessages((current) => {
+        const updated = mergeMessagesByIdentity(current, res.data);
+        void cacheMessages(conversationId, updated);
+        return updated;
+      });
     }
   };
 
@@ -317,9 +328,7 @@ export default function ChatRoomScreen({ route }: any) {
       socket.on('receive_message', (newMessage: any) => {
         if (newMessage.conversationId === conversationId) {
           setMessages((prev) => {
-            const exists = prev.some((m) => m._id === newMessage._id);
-            if (exists) return prev;
-            const updated = [...prev, newMessage];
+            const updated = mergeMessagesByIdentity(prev, [newMessage]);
             cacheMessages(conversationId, updated);
             return updated;
           });
@@ -357,14 +366,6 @@ export default function ChatRoomScreen({ route }: any) {
     setSending(true);
 
     try {
-      const socket = await getSocket();
-      socket.emit('send_message', {
-        conversationId,
-        text: messageText,
-        fileAttachment: fileToAttach,
-        replyTo: replyToData
-      });
-
       const res = await apiRequest(`/conversations/messages`, {
         method: 'POST',
         body: JSON.stringify({
@@ -377,15 +378,13 @@ export default function ChatRoomScreen({ route }: any) {
 
       if (res.success && res.data?.message) {
         setMessages((prev) => {
-          const exists = prev.some((m) => m._id === res.data.message._id);
-          if (exists) return prev;
-          const updated = [...prev, res.data.message];
+          const updated = mergeMessagesByIdentity(prev, [res.data.message]);
           cacheMessages(conversationId, updated);
           return updated;
         });
       } else {
         const tempMsg: any = {
-          _id: `temp_${Date.now()}`,
+          _id: `temp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
           conversationId,
           senderId: user._id,
           text: messageText,
@@ -401,7 +400,11 @@ export default function ChatRoomScreen({ route }: any) {
           senderId: user._id,
           createdAt: tempMsg.createdAt
         });
-        setMessages((prev) => [...prev, tempMsg]);
+        setMessages((prev) => {
+          const updated = mergeMessagesByIdentity(prev, [tempMsg]);
+          void cacheMessages(conversationId, updated);
+          return updated;
+        });
       }
     } catch (err) {
       console.warn('Send error:', err);
@@ -758,7 +761,7 @@ export default function ChatRoomScreen({ route }: any) {
                       </TouchableOpacity>
 
                       <Text style={[styles.timeText, isMe ? styles.myTimeText : styles.otherTimeText]}>
-                        {new Date(item.createdAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {formatPreciseMessageTimestamp(item.createdAt) || 'Time unavailable'}
                       </Text>
 
                       {isMe && <CheckIcon color="#38bdf8" size={12} />}

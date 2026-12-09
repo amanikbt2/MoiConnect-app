@@ -38,6 +38,30 @@ let permissionPrompted = false;
 let notificationPermissionRequest: Promise<boolean> | null = null;
 const MAX_REGISTRATION_RETRY_DELAY_MS = 5 * 60 * 1000;
 const PUSH_INSTALLATION_ID_KEY = 'mconnect_push_installation_id';
+let communitySnapshotReceivedSubscription: Notifications.EventSubscription | null = null;
+
+async function cacheCommunityNotificationSnapshot(notification: Notifications.Notification): Promise<void> {
+  const rawSnapshot = (notification.request.content.data as any)?.communityMessageSnapshot;
+  if (!rawSnapshot) return;
+
+  try {
+    const snapshot = typeof rawSnapshot === 'string' ? JSON.parse(rawSnapshot) : rawSnapshot;
+    const { cacheCommunityMessageSnapshot } = await import('./offlineStorage');
+    await cacheCommunityMessageSnapshot(snapshot);
+  } catch (error) {
+    console.warn('[Notifications]: Could not cache community push message:', error);
+  }
+}
+
+export async function hydratePresentedCommunityNotificationSnapshots(): Promise<void> {
+  if (Platform.OS === 'web') return;
+  try {
+    const presented = await Notifications.getPresentedNotificationsAsync();
+    await Promise.all(presented.map((notification) => cacheCommunityNotificationSnapshot(notification)));
+  } catch (error) {
+    console.warn('[Notifications]: Could not hydrate messages from notifications:', error);
+  }
+}
 
 async function getPushInstallationId(): Promise<string> {
   try {
@@ -440,8 +464,9 @@ export function setupNotificationResponseListener(onNavigate: (screenPath: strin
 
   // Handle app cold-start launch when student taps a push notification while app was completely closed
   Notifications.getLastNotificationResponseAsync()
-    .then((response) => {
+    .then(async (response) => {
       if (response?.notification) {
+        await cacheCommunityNotificationSnapshot(response.notification);
         const data = response.notification.request.content.data;
         if (data?.notificationType === 'forum_live' && typeof data.liveSessionId === 'string') {
           onNavigate(`/community?joinLiveId=${encodeURIComponent(data.liveSessionId)}`);
@@ -453,28 +478,36 @@ export function setupNotificationResponseListener(onNavigate: (screenPath: strin
         }
       }
     })
-    .catch(() => {});
+    .catch((error) => console.warn('[Notifications]: Could not handle the launch notification:', error));
 
+  if (!communitySnapshotReceivedSubscription) {
+    communitySnapshotReceivedSubscription = Notifications.addNotificationReceivedListener((notification) => {
+      void cacheCommunityNotificationSnapshot(notification);
+    });
+  }
   // Handle taps while app is running or in background
   const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
-    const data = response.notification.request.content.data;
-    if (response.actionIdentifier === 'cancel_download_action') {
-      const downloadKey = data?.downloadKey;
-      if (typeof downloadKey === 'string' && downloadKey.length > 0) {
-        downloadCancelHandlers.forEach((h) => {
-          try { h(downloadKey); } catch (_) {}
-        });
+    void (async () => {
+      const data = response.notification.request.content.data;
+      if (response.actionIdentifier === 'cancel_download_action') {
+        const downloadKey = data?.downloadKey;
+        if (typeof downloadKey === 'string' && downloadKey.length > 0) {
+          downloadCancelHandlers.forEach((h) => {
+            try { h(downloadKey); } catch (_) {}
+          });
+        }
+        return;
       }
-      return;
-    }
-    if (data?.notificationType === 'forum_live' && typeof data.liveSessionId === 'string') {
-      onNavigate(`/community?joinLiveId=${encodeURIComponent(data.liveSessionId)}`);
-    } else if (data && (data.screen === 'community' || data.channelId === 'community_chat')) {
-      void handleCommunityNotificationAction(response);
-      onNavigate('/(tabs)/messages');
-    } else if (data && data.screen === 'chat' && data.conversationId) {
-      onNavigate(`/chat/${data.conversationId}`);
-    }
+      await cacheCommunityNotificationSnapshot(response.notification);
+      if (data?.notificationType === 'forum_live' && typeof data.liveSessionId === 'string') {
+        onNavigate(`/community?joinLiveId=${encodeURIComponent(data.liveSessionId)}`);
+      } else if (data && (data.screen === 'community' || data.channelId === 'community_chat')) {
+        void handleCommunityNotificationAction(response);
+        onNavigate('/(tabs)/messages');
+      } else if (data && data.screen === 'chat' && data.conversationId) {
+        onNavigate(`/chat/${data.conversationId}`);
+      }
+    })().catch((error) => console.warn('[Notifications]: Could not handle notification response:', error));
   });
 
   return () => {

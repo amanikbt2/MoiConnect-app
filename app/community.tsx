@@ -67,6 +67,7 @@ import { apiRequest } from '../src/services/api';
 import {
 
   getStoredCommunityMessages,
+  subscribeToCommunityPushSnapshots,
   getDownloadedPapers,
   saveDownloadedPaper,
   saveCommunityMessages,
@@ -85,7 +86,12 @@ import {
   getStudentPersonalDetails,
   StudentPersonalDetails
 } from '../src/services/offlineStorage';
-import { dismissForumLiveNotificationForSession, setupNotificationResponseListener, sendWebBrowserNotification } from '../src/services/notificationService';
+import {
+  dismissForumLiveNotificationForSession,
+  hydratePresentedCommunityNotificationSnapshots,
+  setupNotificationResponseListener,
+  sendWebBrowserNotification
+} from '../src/services/notificationService';
 import { mediaDownloadManager, ActiveMediaDownload } from '../src/services/mediaDownloadManager';
 import { getAllowCommunityChatSetting, getForumParticipationSetting, getShowDemoMaterialsSetting } from '../src/services/appSettingsService';
 import { LinkifiedText } from '../src/components/LinkifiedText';
@@ -94,6 +100,12 @@ import { PDFViewerModal, PDFDocumentItem } from '../src/components/PDFViewerModa
 import { UserBadge } from '../src/components/UserBadge';
 import { useNetwork } from '../src/context/NetworkContext';
 import { getSmartReplySnippet, getReplyAttachmentThumbnail } from '../src/utils/chatReplyUtils';
+import {
+  formatPreciseMessageTimestamp,
+  getMessageTimestampMs,
+  mergeMessagesByIdentity,
+  sortMessagesChronologically
+} from '../src/utils/messageOrdering';
 import { SmartMediaThumbnail, getCloudinaryVideoPreviewUrl } from '../src/components/SmartMediaThumbnail';
 import { CommunityLiveRoom } from '../src/components/CommunityLiveRoom';
 import { getUniversityChatAbbreviation } from '../src/data/kenyanUniversities';
@@ -137,6 +149,7 @@ export interface CommunityMessage {
   recipientName?: string;
   timestamp: string;
   isoDate?: string;
+  createdAt?: string;
   updatedAt?: string;
   isMe: boolean;
   isSystemNotice?: boolean;
@@ -728,7 +741,15 @@ export default function CommunityScreen() {
     prevFocusedRef.current = true;
   }, [isForumFocused]);
 
-  const [messages, setMessages] = useState<CommunityMessage[]>([]);
+  const [messages, setMessagesState] = useState<CommunityMessage[]>([]);
+  const setMessages = useCallback<React.Dispatch<React.SetStateAction<CommunityMessage[]>>>(
+    (update) => {
+      setMessagesState((current) => sortMessagesChronologically(
+        typeof update === 'function' ? update(current) : update
+      ));
+    },
+    []
+  );
   const livePulseAnim = useRef(new Animated.Value(0)).current;
   const [liveBroadcast, setLiveBroadcast] = useState<{ hostName: string; hostId?: string; liveSessionId?: string } | null>(null);
   const liveBroadcastKey = liveBroadcast ? `${liveBroadcast.hostId || ''}:${liveBroadcast.hostName}` : null;
@@ -746,7 +767,7 @@ export default function CommunityScreen() {
     // Smart Presence Collapse:
     // Filter out consecutive system presence notices so back-to-back
     // online/offline oscillations collapse into a single clean presence notice.
-    const sourceMessages = messages;
+    const sourceMessages = sortMessagesChronologically(messages);
     const collapsed: CommunityMessage[] = [];
     for (let i = 0; i < sourceMessages.length; i++) {
       const current = sourceMessages[i];
@@ -1473,7 +1494,9 @@ export default function CommunityScreen() {
     });
 
     // 2. Instant Load from Phone Storage (0ms UI latency)
-    const cacheReady = Promise.all([getStoredCommunityMessages(), getShowDemoMaterialsSetting(), getAllowCommunityChatSetting(), getForumParticipationSetting(), getCommunitySyncCursor(), getDeletedForMeMessageIds()]).then(async ([cachedMsgs, demoSetting, allowChat, forumAccess, storedCursor, deletedForMeIds]) => {
+    const cacheReady = hydratePresentedCommunityNotificationSnapshots().then(() =>
+      Promise.all([getStoredCommunityMessages(), getShowDemoMaterialsSetting(), getAllowCommunityChatSetting(), getForumParticipationSetting(), getCommunitySyncCursor(), getDeletedForMeMessageIds()])
+    ).then(async ([cachedMsgs, demoSetting, allowChat, forumAccess, storedCursor, deletedForMeIds]) => {
       deletedForMeIdsRef.current = new Set(deletedForMeIds);
       setShowDemoMaterials(demoSetting);
       setAllowCommunityChat(allowChat);
@@ -1638,8 +1661,8 @@ export default function CommunityScreen() {
             privateNotice: Boolean(serverMsg.privateNotice),
             recipientId: serverMsg.recipientId ? String(serverMsg.recipientId?._id || serverMsg.recipientId) : undefined,
             recipientName: serverMsg.recipientName,
-            timestamp: new Date(serverMsg.createdAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            isoDate: serverMsg.createdAt || new Date().toISOString(),
+            timestamp: formatPreciseMessageTimestamp(serverMsg.createdAt),
+            isoDate: serverMsg.createdAt,
             isMe: isMyMsg,
             fileAttachment: serverMsg.fileAttachment,
             stickerId: serverMsg.stickerId,
@@ -1661,13 +1684,6 @@ export default function CommunityScreen() {
               }
               if (m.id === formattedMsg.id || m.id === serverMsg._id) {
                 return true;
-              }
-              if (m.isMe && isMyMsg) {
-                const timeDiff = Math.abs(new Date(m.isoDate || 0).getTime() - new Date(formattedMsg.isoDate || 0).getTime());
-                const textMatches = Boolean(m.text?.trim()) && Boolean(formattedMsg.text?.trim()) && m.text.trim() === formattedMsg.text.trim() && timeDiff < 40000;
-                const stickerMatches = Boolean(m.stickerId) && Boolean(formattedMsg.stickerId) && m.stickerId === formattedMsg.stickerId && timeDiff < 40000;
-                const fileMatches = Boolean(m.fileAttachment?.url) && m.fileAttachment?.url === formattedMsg.fileAttachment?.url && timeDiff < 40000;
-                return textMatches || stickerMatches || fileMatches;
               }
               return false;
             });
@@ -1728,7 +1744,7 @@ export default function CommunityScreen() {
 
         socket.on('community:private_message', (serverMsg: any) => {
           const isMyMsg = evalIsMe(serverMsg.senderId, serverMsg.senderEmail, serverMsg.senderName, serverMsg.clientMsgId);
-          const sentAt = serverMsg.createdAt || new Date().toISOString();
+          const sentAt = serverMsg.createdAt;
           const formattedMsg: CommunityMessage = {
             id: String(serverMsg._id || serverMsg.id || serverMsg.clientMsgId || Date.now()),
             senderId: String(serverMsg.senderId?._id || serverMsg.senderId || ''),
@@ -1742,7 +1758,7 @@ export default function CommunityScreen() {
             senderBadge: serverMsg.senderBadge,
             avatarBg: serverMsg.avatarBg || '#15803d',
             text: serverMsg.text || '',
-            timestamp: new Date(sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            timestamp: formatPreciseMessageTimestamp(sentAt),
             isoDate: sentAt,
             updatedAt: serverMsg.updatedAt || sentAt,
             isMe: isMyMsg,
@@ -1981,17 +1997,26 @@ export default function CommunityScreen() {
     };
   }, [user]);
 
+  useEffect(() => subscribeToCommunityPushSnapshots((snapshot) => {
+    const incoming: CommunityMessage = {
+      ...snapshot,
+      isMe: evalIsMe(snapshot.senderId, snapshot.senderEmail, snapshot.senderName, snapshot.clientMsgId)
+    };
+    setMessages((previous) => mergeMessagesByIdentity(previous, [incoming]));
+  }), [user?._id]);
+
   const fetchDeltaSync = async () => {
     if (deltaSyncInFlightRef.current) return;
     deltaSyncInFlightRef.current = true;
     try {
       let syncCursor: string = lastSyncedISO.current || '';
       if (!syncCursor && messages.length > 0) {
-        const latestTimestamp = messages.reduce((latest: string, message: any) => {
+        const latestTimestamp = messages.reduce((latest: { value: string; time: number }, message: any) => {
           const timestamp = message.updatedAt || message.isoDate || message.createdAt || '';
-          return timestamp > latest ? timestamp : latest;
-        }, '');
-        if (latestTimestamp) syncCursor = latestTimestamp;
+          const time = getMessageTimestampMs(timestamp);
+          return time !== null && time > latest.time ? { value: String(timestamp), time } : latest;
+        }, { value: '', time: -Infinity });
+        if (latestTimestamp.value) syncCursor = latestTimestamp.value;
       }
       if (!syncCursor) {
         syncCursor = await ensureCommunitySyncCursor();
@@ -2067,7 +2092,7 @@ export default function CommunityScreen() {
               ? String(serverMsg.recipientId?._id || serverMsg.recipientId)
               : (serverMsg._doc?.recipientId ? String(serverMsg._doc.recipientId) : undefined),
             recipientName: serverMsg.recipientName || serverMsg._doc?.recipientName,
-            timestamp: new Date(serverMsg.createdAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            timestamp: formatPreciseMessageTimestamp(serverMsg.createdAt),
             isoDate: serverMsg.createdAt,
             updatedAt: serverMsg.updatedAt,
             isMe: isMyMsg,
@@ -2090,13 +2115,6 @@ export default function CommunityScreen() {
               }
               if (m.id === msg.id) {
                 return true;
-              }
-              if (m.isMe && msg.isMe) {
-                const timeDiff = Math.abs(new Date(m.isoDate || 0).getTime() - new Date(msg.isoDate || 0).getTime());
-                const textMatches = Boolean(m.text?.trim()) && Boolean(msg.text?.trim()) && m.text.trim() === msg.text.trim() && timeDiff < 40000;
-                const stickerMatches = Boolean(m.stickerId) && Boolean(msg.stickerId) && m.stickerId === msg.stickerId && timeDiff < 40000;
-                const fileMatches = Boolean(m.fileAttachment?.url) && m.fileAttachment?.url === msg.fileAttachment?.url && timeDiff < 40000;
-                return textMatches || stickerMatches || fileMatches;
               }
               return false;
             });
@@ -2183,7 +2201,7 @@ export default function CommunityScreen() {
             ? String(serverMsg.recipientId?._id || serverMsg.recipientId)
             : (serverMsg._doc?.recipientId ? String(serverMsg._doc.recipientId) : undefined),
           recipientName: serverMsg.recipientName || serverMsg._doc?.recipientName,
-          timestamp: new Date(serverMsg.createdAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          timestamp: formatPreciseMessageTimestamp(serverMsg.createdAt),
           isoDate: serverMsg.createdAt,
           updatedAt: serverMsg.updatedAt,
           isMe: isMyMsg,
@@ -2215,9 +2233,7 @@ export default function CommunityScreen() {
       const persistedMessages = await getStoredCommunityMessages();
       for (const message of persistedMessages) addOrMerge(message);
 
-      const merged = deduplicated.sort((a, b) =>
-        String(a.isoDate || '').localeCompare(String(b.isoDate || ''))
-      );
+      const merged = sortMessagesChronologically(deduplicated);
 
       setMessages((current) => {
         const result = [...current];
@@ -2234,9 +2250,7 @@ export default function CommunityScreen() {
             result.push(item);
           }
         }
-        return result.sort((a, b) =>
-          String(a.isoDate || '').localeCompare(String(b.isoDate || ''))
-        );
+        return sortMessagesChronologically(result);
       });
       await saveCommunityMessages(merged);
       return merged;
@@ -2275,9 +2289,7 @@ export default function CommunityScreen() {
               result.push(enriched);
             }
           }
-          return result.sort((a, b) =>
-            String(a.isoDate || '').localeCompare(String(b.isoDate || ''))
-          );
+          return sortMessagesChronologically(result);
         });
       }
 
@@ -2452,7 +2464,7 @@ export default function CommunityScreen() {
       }
 
       const saved = response.data;
-      const sentAt = saved.createdAt || new Date().toISOString();
+      const sentAt = saved.createdAt;
       const formattedMessage: CommunityMessage = {
         id: String(saved._id || saved.id),
         senderId: String(saved.senderId || user?._id || ''),
@@ -2466,7 +2478,7 @@ export default function CommunityScreen() {
         senderBadge: saved.senderBadge || user?.badge,
         avatarBg: saved.avatarBg || '#15803d',
         text: saved.text || text,
-        timestamp: new Date(sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        timestamp: formatPreciseMessageTimestamp(sentAt),
         isoDate: sentAt,
         updatedAt: saved.updatedAt || sentAt,
         isMe: true,
@@ -2912,6 +2924,7 @@ export default function CommunityScreen() {
       avatarBg: '#15803d'
     };
 
+    const sentAt = new Date().toISOString();
     const newMessage: CommunityMessage = {
       id: tempId,
       clientMsgId: tempId,
@@ -2930,8 +2943,8 @@ export default function CommunityScreen() {
       avatarBg: payload.avatarBg,
       text: sentText,
       mentions: mentionedUserIds,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      isoDate: new Date().toISOString(),
+      timestamp: formatPreciseMessageTimestamp(sentAt),
+      isoDate: sentAt,
       isMe: true,
       fileAttachment: fileToSend || undefined,
       stickerId,
@@ -3977,7 +3990,7 @@ export default function CommunityScreen() {
                                 </TouchableOpacity>
 
                                 <Text style={[styles.timestamp, item.isMe ? styles.myTimestamp : styles.otherTimestamp, isStickerOnly && styles.stickerTimestamp]}>
-                                  {item.timestamp}{item.isEdited ? ' · edited' : ''}
+                                  {formatPreciseMessageTimestamp(item.isoDate || item.createdAt) || 'Time unavailable'}{item.isEdited ? ' · edited' : ''}
                                 </Text>
                                 {item.isMe && (
                                   item.deliveryStatus === 'queued' ? (

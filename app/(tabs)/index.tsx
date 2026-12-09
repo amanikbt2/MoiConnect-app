@@ -545,7 +545,7 @@ export default function HomeScreen() {
               <View style={[styles.iconWrapper, { backgroundColor: '#f3e8ff' }]}>
                 <UploadIcon color="#7c3aed" size={28} />
               </View>
-              <Text style={[styles.quickTitle, isDark && { color: colors.text }]}>Contribute</Text>
+              <Text style={[styles.quickTitle, isDark && { color: colors.text }]}>Add my PDFs</Text>
               <Text style={[styles.quickSub, isDark && { color: colors.mutedText }]}>Upload study materials</Text>
             </TouchableOpacity>
           </View>

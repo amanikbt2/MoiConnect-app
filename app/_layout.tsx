@@ -12,7 +12,11 @@ import { GlobalBottomBar } from '../src/components/GlobalBottomBar';
 import { IceMessageHost } from '../src/components/IceMessageCard';
 import { InAppPopupModal } from '../src/components/InAppPopupModal';
 import { checkAppPopups } from '../src/services/popupService';
-import { setupForumLiveNotificationCleanup, setupNotificationResponseListener } from '../src/services/notificationService';
+import {
+  hydratePresentedCommunityNotificationSnapshots,
+  setupForumLiveNotificationCleanup,
+  setupNotificationResponseListener
+} from '../src/services/notificationService';
 import { useAuth } from '../src/context/AuthContext';
 import { UniversityProvider } from '../src/context/UniversityContext';
 import { UniversitySetupModal } from '../src/components/UniversitySetupModal';
@@ -59,7 +63,11 @@ function AppRuntimeServices() {
 
     // Keep unread counters fresh while the app is open. Notifications are
     // suppressed by the sync service while the user is already in the chat.
-    void syncCommunityUnreadBackground({ notify: !onCommunityRoute });
+    const syncAfterNotificationHydration = async () => {
+      await hydratePresentedCommunityNotificationSnapshots();
+      await syncCommunityUnreadBackground({ notify: !onCommunityRoute });
+    };
+    void syncAfterNotificationHydration();
     const communitySyncInterval = setInterval(() => {
       void syncCommunityUnreadBackground({ notify: !onCommunityRoute });
     }, 5000);
@@ -67,7 +75,7 @@ function AppRuntimeServices() {
     const appStateSubscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         loadPopup();
-        void syncCommunityUnreadBackground({ notify: !onCommunityRoute });
+        void syncAfterNotificationHydration();
       }
     });
 

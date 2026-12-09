@@ -3,6 +3,12 @@ import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import { apiRequest, getStoredToken } from './api';
 import { scheduleLocalMissedMessagesNotification } from './notificationService';
+import {
+  formatPreciseMessageTimestamp,
+  getMessageTimestampMs,
+  mergeMessagesByIdentity,
+  sortMessagesChronologically
+} from '../utils/messageOrdering';
 
 const OFFLINE_PAPERS_KEY = 'moi_offline_papers';
 const OFFLINE_MSG_QUEUE_KEY = 'moi_offline_msg_queue';
@@ -632,14 +638,18 @@ export const getOfflineBookingQueue = async (): Promise<any[]> => {
 // ─── Chat message cache ───────────────────────────────────────────────────
 
 const CHAT_MESSAGES_KEY = 'moi_cached_chat_messages';
+let chatCacheWrite: Promise<void> = Promise.resolve();
 
 export const cacheMessages = async (conversationId: string, messages: any[]): Promise<void> => {
-  try {
-    const existingStr = await getItem(CHAT_MESSAGES_KEY);
-    const cache: Record<string, any[]> = existingStr ? JSON.parse(existingStr) : {};
-    cache[conversationId] = messages.slice(-100); // keep last 100
-    await setItem(CHAT_MESSAGES_KEY, JSON.stringify(cache));
-  } catch {}
+  chatCacheWrite = chatCacheWrite.catch(() => undefined).then(async () => {
+    try {
+      const existingStr = await getItem(CHAT_MESSAGES_KEY);
+      const cache: Record<string, any[]> = existingStr ? JSON.parse(existingStr) : {};
+      cache[conversationId] = sortMessagesChronologically(messages).slice(-100);
+      await setItem(CHAT_MESSAGES_KEY, JSON.stringify(cache));
+    } catch {}
+  });
+  await chatCacheWrite;
 };
 
 export const getCachedMessages = async (conversationId: string): Promise<any[]> => {
@@ -647,7 +657,7 @@ export const getCachedMessages = async (conversationId: string): Promise<any[]> 
     const existingStr = await getItem(CHAT_MESSAGES_KEY);
     if (!existingStr) return [];
     const cache: Record<string, any[]> = JSON.parse(existingStr);
-    return cache[conversationId] || [];
+    return sortMessagesChronologically(cache[conversationId] || []);
   } catch {
     return [];
   }
@@ -825,6 +835,7 @@ const COMMUNITY_SYNC_CURSOR_KEY = 'moi_community_sync_cursor';
 const COMMUNITY_REACTOR_ID_KEY = 'moi_community_reactor_id';
 const MAX_CACHED_COMMUNITY_MESSAGES = 120;
 let communityCacheWrite: Promise<void> = Promise.resolve();
+const communityPushSnapshotListeners = new Set<(message: any) => void>();
 
 export const getCommunityReactorId = async (): Promise<string> => {
   const existing = await getItem(COMMUNITY_REACTOR_ID_KEY);
@@ -876,25 +887,27 @@ export const persistCommunityMessagesNow = async (messages: any[]) => {
   // Keep one canonical copy of every message. Socket delivery, delta sync, and
   // the offline queue can all briefly contain the same message under different
   // ids, which otherwise makes the unread badge grow inaccurately.
-  const compacted = Array.from(
-    new Map(
-      nonSystemMessages.map((message) => {
-        const normalized = compact(message);
-        const key = normalized.clientMsgId || normalized.id || normalized._id || `${normalized.senderEmail || ''}:${normalized.isoDate || ''}:${normalized.text || ''}`;
-        return [String(key), normalized] as const;
-      })
-    ).values()
-  );
+  const compactedByIdentity = new Map<string, any>();
+  nonSystemMessages.forEach((message, index) => {
+    const normalized = compact(message);
+    const key = normalized.clientMsgId || normalized.id || normalized._id || `unidentified:${index}`;
+    compactedByIdentity.set(String(key), normalized);
+  });
+  const compacted = sortMessagesChronologically(Array.from(compactedByIdentity.values()));
   const queued = compacted.filter((message) => message.deliveryStatus === 'queued' && message.pendingPayload);
-  const history = compacted.filter((message) => !(message.deliveryStatus === 'queued' && message.pendingPayload));
+  const history = sortMessagesChronologically(compacted.filter(
+    (message) => !(message.deliveryStatus === 'queued' && message.pendingPayload)
+  ));
 
   let persisted = false;
   communityCacheWrite = communityCacheWrite.catch(() => undefined).then(async () => {
     let lastError: unknown;
     const fallbackCounts = [MAX_CACHED_COMMUNITY_MESSAGES, 80, 40, 20, 0].filter((count) => count < history.length);
     for (const keepCount of [history.length, ...fallbackCounts]) {
-      const retained = [...history.slice(keepCount > 0 ? -keepCount : history.length), ...queued]
-        .sort((a, b) => String(a.isoDate || '').localeCompare(String(b.isoDate || '')));
+      const retained = sortMessagesChronologically([
+        ...history.slice(keepCount > 0 ? -keepCount : history.length),
+        ...queued
+      ]);
       const serialized = JSON.stringify(retained);
       try {
         if (Platform.OS === 'web') {
@@ -932,6 +945,69 @@ export const flushCommunityMessagesSync = async () => {
     return persistCommunityMessagesNow(msgs);
   }
   return true;
+};
+
+export const subscribeToCommunityPushSnapshots = (listener: (message: any) => void) => {
+  communityPushSnapshotListeners.add(listener);
+  return () => {
+    communityPushSnapshotListeners.delete(listener);
+  };
+};
+
+export const cacheCommunityMessageSnapshot = async (input: unknown): Promise<boolean> => {
+  if (!input || typeof input !== 'object') return false;
+  const snapshot = input as Record<string, any>;
+  const id = String(snapshot.id || snapshot._id || '').trim();
+  const timestampMs = getMessageTimestampMs(snapshot.createdAt || snapshot.isoDate);
+  if (!id || timestampMs === null) return false;
+
+  const createdAt = new Date(timestampMs).toISOString();
+  const attachment = snapshot.fileAttachment && typeof snapshot.fileAttachment === 'object'
+    ? snapshot.fileAttachment
+    : undefined;
+  const message = {
+    id,
+    clientMsgId: typeof snapshot.clientMsgId === 'string' ? snapshot.clientMsgId : undefined,
+    senderId: snapshot.senderId == null ? undefined : String(snapshot.senderId?._id || snapshot.senderId),
+    senderName: typeof snapshot.senderName === 'string' ? snapshot.senderName : 'Moi Student',
+    senderFaculty: typeof snapshot.senderFaculty === 'string' ? snapshot.senderFaculty : 'Main Campus',
+    senderCourse: typeof snapshot.senderCourse === 'string' ? snapshot.senderCourse : undefined,
+    senderYear: typeof snapshot.senderYear === 'string' ? snapshot.senderYear : undefined,
+    senderUniversity: typeof snapshot.senderUniversity === 'string' ? snapshot.senderUniversity : undefined,
+    senderBadge: snapshot.senderBadge === 'blue' || snapshot.senderBadge === 'red' || snapshot.senderBadge === 'green'
+      ? snapshot.senderBadge
+      : undefined,
+    senderAvatarUrl: typeof snapshot.senderAvatarUrl === 'string' && !snapshot.senderAvatarUrl.startsWith('data:')
+      ? snapshot.senderAvatarUrl
+      : undefined,
+    avatarBg: typeof snapshot.avatarBg === 'string' ? snapshot.avatarBg : '#15803d',
+    text: typeof snapshot.text === 'string' ? snapshot.text : '',
+    fileAttachment: attachment,
+    stickerId: typeof snapshot.stickerId === 'string' ? snapshot.stickerId : undefined,
+    replyTo: snapshot.replyTo && typeof snapshot.replyTo === 'object' ? snapshot.replyTo : undefined,
+    mentions: Array.isArray(snapshot.mentions) ? snapshot.mentions.map(String) : undefined,
+    reactions: snapshot.reactions && typeof snapshot.reactions === 'object' ? snapshot.reactions : {},
+    timestamp: formatPreciseMessageTimestamp(createdAt),
+    isoDate: createdAt,
+    createdAt,
+    updatedAt: typeof snapshot.updatedAt === 'string' ? snapshot.updatedAt : createdAt
+  };
+
+  await flushCommunityMessagesSync();
+  await communityCacheWrite;
+  const cachedMessages = await getStoredCommunityMessages();
+  const mergedMessages = mergeMessagesByIdentity(cachedMessages, [message]);
+  const saved = await persistCommunityMessagesNow(mergedMessages);
+  if (saved) {
+    communityPushSnapshotListeners.forEach((listener) => {
+      try {
+        listener(message);
+      } catch (error) {
+        console.warn('[Community cache] Push snapshot listener failed:', error);
+      }
+    });
+  }
+  return saved;
 };
 
 // High-speed write-coalescing debounced persistence (prevents flash memory I/O blocking UI thread)
@@ -981,14 +1057,15 @@ export const ensureCommunitySyncCursor = async (): Promise<string> => {
       const current = await getCommunitySyncCursor();
       if (current) return current;
       const cachedMessages = await getStoredCommunityMessages();
-      const latestCachedTimestamp = cachedMessages.reduce((latest: string, message: any) => {
+      const latestCachedTimestamp = cachedMessages.reduce((latest: { value: string; time: number }, message: any) => {
         if (message.deliveryStatus === 'queued' || message.pendingPayload) return latest;
         const timestamp = message.updatedAt || message.isoDate || message.createdAt || '';
-        return timestamp > latest ? timestamp : latest;
-      }, '');
-      if (latestCachedTimestamp) {
-        await saveCommunitySyncCursor(latestCachedTimestamp);
-        return latestCachedTimestamp;
+        const time = getMessageTimestampMs(timestamp);
+        return time !== null && time > latest.time ? { value: String(timestamp), time } : latest;
+      }, { value: '', time: -Infinity });
+      if (latestCachedTimestamp.value) {
+        await saveCommunitySyncCursor(latestCachedTimestamp.value);
+        return latestCachedTimestamp.value;
       }
 
       const baseline = await apiRequest<any>('/community/messages?limit=1');
@@ -1212,7 +1289,7 @@ export const syncCommunityUnreadBackground = async (options: { notify?: boolean 
           mentions: Array.isArray(serverMsg.mentions)
             ? serverMsg.mentions.map((id: any) => String(id?._id || id))
             : undefined,
-          timestamp: new Date(serverMsg.createdAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          timestamp: formatPreciseMessageTimestamp(serverMsg.createdAt),
           isoDate: serverMsg.createdAt,
           updatedAt: serverMsg.updatedAt,
           fileAttachment: serverMsg.fileAttachment,
